@@ -180,6 +180,13 @@ function main() {
       return;
     }
     if (demo) {
+      const hostHeader = req.headers.host || '';
+      const hostname = hostHeader.split(':')[0];
+      if (hostname === '127.0.0.1') {
+        res.writeHead(302, { Location: `http://localhost:${PORT}${req.url || '/'}` });
+        res.end();
+        return;
+      }
       serveStatic(res, url.pathname, root);
       return;
     }
@@ -190,7 +197,7 @@ function main() {
 
   server.listen(PORT, () => {
     if (demo) {
-      console.log(`demo:        http://localhost:${PORT}/demo/`);
+      console.log(`demo:        http://localhost:${PORT}/demo/index.html`);
     }
     console.log(`vk-poster:   http://localhost:${PORT}/vk-poster?oid=&id=&hash=`);
   });

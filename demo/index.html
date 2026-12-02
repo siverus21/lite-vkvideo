@@ -19,91 +19,274 @@
       lite-vkvideo {
         margin: 1rem 0 2rem;
       }
+      lite-vkvideo[short] {
+        max-width: 280px;
+      }
     </style>
   </head>
   <body>
     <h1>lite-vkvideo</h1>
+    <p>
+      Ролик «Jazz Relaxing Music at Cozy Winter Coffee Shop Ambience». Превью задано атрибутом
+      <code>poster</code>: для этих id <code>/vk-poster</code> отвечает
+      <code>404</code>, в первом HTML <code>video_ext.php</code> нет
+      <code>getVideoPreview</code>.
+    </p>
+    <p>
+      Если страница открыта как <code>127.0.0.1</code>, плеер VK пишет
+      «Видео недоступно». Тот же iframe с hostname <code>localhost</code> показывает ролик.
+      <a id="localhost-link" href="http://localhost:8001/demo/index.html">http://localhost:8001/demo/index.html</a>
+    </p>
+    <script>
+      (function () {
+        var link = document.getElementById('localhost-link');
+        var url = 'http://localhost:' + (location.port || '80') + location.pathname + location.search;
+        link.href = url;
+        link.textContent = url;
+      })();
+    </script>
 
     <h3>Базовое использование</h3>
     <pre>&lt;lite-vkvideo
-  oid="-22822305"
-  videoid="456242110"
-  hash="e037414127166efe"
+  oid="-227034863"
+  videoid="456239527"
+  hash="99fae216cf20dcdc"
+  poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
 &gt;&lt;/lite-vkvideo&gt;</pre>
     <lite-vkvideo
-      oid="-22822305"
-      videoid="456242110"
-      hash="e037414127166efe"
+      oid="-227034863"
+      videoid="456239527"
+      hash="99fae216cf20dcdc"
+      poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
     ></lite-vkvideo>
 
     <h3>С заголовком</h3>
+    <pre>&lt;lite-vkvideo
+  oid="-227034863"
+  videoid="456239527"
+  hash="99fae216cf20dcdc"
+  poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
+  videotitle="Jazz Relaxing Music at Cozy Winter Coffee Shop Ambience"
+&gt;&lt;/lite-vkvideo&gt;</pre>
     <lite-vkvideo
-      oid="-22822305"
-      videoid="456242110"
-      hash="e037414127166efe"
-      videotitle="Анимированные vmoji в VK Звонках"
+      oid="-227034863"
+      videoid="456239527"
+      hash="99fae216cf20dcdc"
+      poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
+      videotitle="Jazz Relaxing Music at Cozy Winter Coffee Shop Ambience"
     ></lite-vkvideo>
 
     <h3>С border</h3>
+    <pre>&lt;lite-vkvideo
+  oid="-227034863"
+  videoid="456239527"
+  hash="99fae216cf20dcdc"
+  poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
+  videotitle="С рамкой"
+  border
+&gt;&lt;/lite-vkvideo&gt;</pre>
     <lite-vkvideo
-      oid="-22822305"
-      videoid="456242110"
-      hash="e037414127166efe"
+      oid="-227034863"
+      videoid="456239527"
+      hash="99fae216cf20dcdc"
+      poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
       videotitle="С рамкой"
       border
     ></lite-vkvideo>
 
-    <h3>Старт с 5 секунды (`t` / `videostartat`)</h3>
+    <h3>Старт с 5 секунды, атрибут <code>t</code></h3>
+    <pre>&lt;lite-vkvideo
+  oid="-227034863"
+  videoid="456239527"
+  hash="99fae216cf20dcdc"
+  poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
+  videotitle="Start at 5s"
+  t="5"
+&gt;&lt;/lite-vkvideo&gt;</pre>
     <lite-vkvideo
-      oid="-22822305"
-      videoid="456242110"
-      hash="e037414127166efe"
+      oid="-227034863"
+      videoid="456239527"
+      hash="99fae216cf20dcdc"
+      poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
       videotitle="Start at 5s"
       t="5"
     ></lite-vkvideo>
 
-    <h3>hd=2 + loop</h3>
-    <pre>&lt;lite-vkvideo oid="…" videoid="…" hash="…" hd="2" loop&gt;&lt;/lite-vkvideo&gt;</pre>
+    <h3>Старт с 5 секунды, атрибут <code>videostartat</code></h3>
+    <pre>&lt;lite-vkvideo
+  oid="-227034863"
+  videoid="456239527"
+  hash="99fae216cf20dcdc"
+  poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
+  videotitle="videostartat 5"
+  videostartat="5"
+&gt;&lt;/lite-vkvideo&gt;</pre>
     <lite-vkvideo
-      oid="-22822305"
-      videoid="456242110"
-      hash="e037414127166efe"
+      oid="-227034863"
+      videoid="456239527"
+      hash="99fae216cf20dcdc"
+      poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
+      videotitle="videostartat 5"
+      videostartat="5"
+    ></lite-vkvideo>
+
+    <h3>hd=2 и loop</h3>
+    <pre>&lt;lite-vkvideo
+  oid="-227034863"
+  videoid="456239527"
+  hash="99fae216cf20dcdc"
+  poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
+  videotitle="HD 480p + loop"
+  hd="2"
+  loop
+&gt;&lt;/lite-vkvideo&gt;</pre>
+    <lite-vkvideo
+      oid="-227034863"
+      videoid="456239527"
+      hash="99fae216cf20dcdc"
+      poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
       videotitle="HD 480p + loop"
       hd="2"
       loop
     ></lite-vkvideo>
 
-    <h3>mute</h3>
-    <pre>&lt;lite-vkvideo oid="…" videoid="…" hash="…" mute autoplay&gt;&lt;/lite-vkvideo&gt;</pre>
+    <h3>mute и autoplay</h3>
+    <p>Клик ставит <code>autoplay=1</code> и <code>muted=1</code>. Скрипт плеера из-за <code>mute</code> не грузится.</p>
+    <pre>&lt;lite-vkvideo
+  oid="-227034863"
+  videoid="456239527"
+  hash="99fae216cf20dcdc"
+  poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
+  videotitle="Mute"
+  mute
+  autoplay
+&gt;&lt;/lite-vkvideo&gt;</pre>
     <lite-vkvideo
-      oid="-22822305"
-      videoid="456242110"
-      hash="e037414127166efe"
+      oid="-227034863"
+      videoid="456239527"
+      hash="99fae216cf20dcdc"
+      poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
       videotitle="Mute"
       mute
       autoplay
     ></lite-vkvideo>
 
-    <h3>unmute</h3>
-    <pre>&lt;lite-vkvideo oid="…" videoid="…" hash="…" unmute autoplay&gt;&lt;/lite-vkvideo&gt;</pre>
+    <h3>unmute и autoplay</h3>
+    <pre>&lt;lite-vkvideo
+  oid="-227034863"
+  videoid="456239527"
+  hash="99fae216cf20dcdc"
+  poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
+  videotitle="Unmute"
+  unmute
+  autoplay
+&gt;&lt;/lite-vkvideo&gt;</pre>
     <lite-vkvideo
-      oid="-22822305"
-      videoid="456242110"
-      hash="e037414127166efe"
+      oid="-227034863"
+      videoid="456239527"
+      hash="99fae216cf20dcdc"
+      poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
       videotitle="Unmute"
       unmute
       autoplay
     ></lite-vkvideo>
 
-    <h3>autoload + autoplay</h3>
-    <p>Iframe при появлении в зоне видимости, с автозапуском.</p>
+    <h3>jsapi</h3>
+    <pre>&lt;lite-vkvideo
+  oid="-227034863"
+  videoid="456239527"
+  hash="99fae216cf20dcdc"
+  poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
+  videotitle="JS API"
+  jsapi
+&gt;&lt;/lite-vkvideo&gt;</pre>
     <lite-vkvideo
-      oid="-22822305"
-      videoid="456242110"
-      hash="e037414127166efe"
-      videotitle="Autoload + autoplay"
+      oid="-227034863"
+      videoid="456239527"
+      hash="99fae216cf20dcdc"
+      poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
+      videotitle="JS API"
+      jsapi
+    ></lite-vkvideo>
+
+    <h3>short</h3>
+    <p>Кадр 9:16, в URL <code>loop=1</code> и <code>muted=1</code>. Iframe появляется сам, с <code>autoplay=1</code>.</p>
+    <pre>&lt;lite-vkvideo
+  oid="-227034863"
+  videoid="456239527"
+  hash="99fae216cf20dcdc"
+  poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
+  videotitle="Short"
+  short
+&gt;&lt;/lite-vkvideo&gt;</pre>
+    <lite-vkvideo
+      oid="-227034863"
+      videoid="456239527"
+      hash="99fae216cf20dcdc"
+      poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
+      videotitle="Short"
+      short
+    ></lite-vkvideo>
+
+    <h3>autoload</h3>
+    <p>Iframe появляется в зоне видимости с <code>autoplay=0</code>. Атрибут <code>autoplay</code> без <code>mute</code> звук сам не включает.</p>
+    <pre>&lt;lite-vkvideo
+  oid="-227034863"
+  videoid="456239527"
+  hash="99fae216cf20dcdc"
+  poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
+  videotitle="Autoload"
+  autoload
+&gt;&lt;/lite-vkvideo&gt;</pre>
+    <lite-vkvideo
+      oid="-227034863"
+      videoid="456239527"
+      hash="99fae216cf20dcdc"
+      poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
+      videotitle="Autoload"
+      autoload
+    ></lite-vkvideo>
+
+    <h3>autoload, autoplay и mute</h3>
+    <p>Видимый ролик стартует сам и без звука: в URL <code>autoplay=1&amp;muted=1</code>.</p>
+    <pre>&lt;lite-vkvideo
+  oid="-227034863"
+  videoid="456239527"
+  hash="99fae216cf20dcdc"
+  poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
+  videotitle="Autoload + autoplay + mute"
+  autoload
+  autoplay
+  mute
+&gt;&lt;/lite-vkvideo&gt;</pre>
+    <lite-vkvideo
+      oid="-227034863"
+      videoid="456239527"
+      hash="99fae216cf20dcdc"
+      poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
+      videotitle="Autoload + autoplay + mute"
       autoload
       autoplay
+      mute
+    ></lite-vkvideo>
+
+    <h3>autopause</h3>
+    <p>Iframe появляется в зоне видимости. Пауза, когда видно меньше четверти элемента.</p>
+    <pre>&lt;lite-vkvideo
+  oid="-227034863"
+  videoid="456239527"
+  hash="99fae216cf20dcdc"
+  poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
+  videotitle="Autopause"
+  autopause
+&gt;&lt;/lite-vkvideo&gt;</pre>
+    <lite-vkvideo
+      oid="-227034863"
+      videoid="456239527"
+      hash="99fae216cf20dcdc"
+      poster="https://sun9-65.vkuserphoto.ru/s/v1/ig2/5pDGnKUcH8_fyoY0tNU2E6YUg8PvBH8aTCxNGGI2gIEIBzyxkjPgOA2GkzWyAz88K0NTueEE3Br-3Ti1WZvjhOv4hysIIA.jpg?quality=96&amp;size=1024x576"
+      videotitle="Autopause"
+      autopause
     ></lite-vkvideo>
   </body>
 </html>

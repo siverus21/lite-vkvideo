@@ -9,9 +9,18 @@
  * Without an explicit `poster`, the component tries same-origin `/vk-poster`
  * (see vk-poster.mjs). If the proxy is missing, shows a dark frame + play button.
  */
-class LiteVKVideoEmbed extends HTMLElement {
+export class LiteVKVideoEmbed extends HTMLElement {
     static isPreconnected = false;
     static videoPlayerScriptPromise = null;
+    static posterInflight = new Map();
+    static POSTER_TIMEOUT_MS = 8000;
+    static POSTER_FETCH_TIMEOUT_MS = 5000;
+    static SCRIPT_TIMEOUT_MS = 8000;
+    static AUTOPAUSE_RATIO = 0.25;
+    static live = new Set();
+    static playbackOwner = null;
+    static warmedOrigins = new Set();
+    static _sheet = null;
 
     /** Query keys owned by the component — `params` cannot override these. */
     static RESERVED_QUERY_KEYS = new Set(['oid', 'id', 'hash', 'hd', 't', 'autoplay', 'loop', 'muted', 'js_api']);
@@ -164,11 +173,17 @@ class LiteVKVideoEmbed extends HTMLElement {
         this._posterLoading = false;
         this._posterResolvedKey = '';
         this._posterGeneration = 0;
+        this._posterEpoch = 0;
+        this._posterDirty = false;
+        this._posterAbort = null;
         this._posterTimer = null;
-        this._playerTimers = new Set();
+        this._playerGeneration = 0;
         this._observers = [];
         this._lifecycleAbort = null;
         this._ioReady = false;
+        this._posterNear = false;
+        this._posterNearObs = null;
+        this._pausedByVisibility = false;
         this.setupDom();
     }
 
@@ -189,6 +204,10 @@ class LiteVKVideoEmbed extends HTMLElement {
             'videostartat',
             'poster',
             'border',
+            'short',
+            'autoload',
+            'autopause',
+            'params',
         ];
     }
 
@@ -218,6 +237,17 @@ class LiteVKVideoEmbed extends HTMLElement {
     static sanitizeHash(raw) {
         const v = String(raw ?? '').trim();
         return /^[a-zA-Z0-9]{1,64}$/.test(v) ? v : '';
+    }
+
+    static timeCodeToSeconds(code) {
+        const h = /(\d+)h/.exec(code);
+        const m = /(\d+)m/.exec(code);
+        const s = /(\d+)s/.exec(code);
+        const total =
+            (h ? parseInt(h[1], 10) : 0) * 3600 +
+            (m ? parseInt(m[1], 10) : 0) * 60 +
+            (s ? parseInt(s[1], 10) : 0);
+        return Number.isFinite(total) && total > 0 ? total : 0;
     }
 
     /** `t` as 00h00m00s (or subset). */
@@ -281,19 +311,43 @@ class LiteVKVideoEmbed extends HTMLElement {
         const { signal } = this._lifecycleAbort;
 
         this.addEventListener('pointerover', () => LiteVKVideoEmbed.warmConnections(), { once: true, signal });
-        this.addEventListener('click', () => this.addIframe(), { signal });
+        this.addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!this.hasValidIds) {
+                this.dispatchEvent(new CustomEvent('lite-vkvideo-error', {
+                    detail: { reason: 'missing-ids' },
+                    bubbles: true,
+                    composed: true,
+                }));
+                return;
+            }
+            this.addIframe();
+        }, { signal });
 
+        LiteVKVideoEmbed.live.add(this);
         this.setupComponent();
-        this.scheduleResolvePoster();
+        this.initPosterObserver();
     }
 
     disconnectedCallback() {
         this._lifecycleAbort?.abort();
         this._lifecycleAbort = null;
+        this._posterEpoch++;
+        this._posterAbort?.abort();
+        this._posterAbort = null;
         this.clearPosterTimer();
-        this.clearPlayerTimers();
+        this._posterNearObs?.disconnect();
+        this._posterNearObs = null;
+        this._posterNear = false;
         this.disconnectObservers();
+        LiteVKVideoEmbed.live.delete(this);
+        if (LiteVKVideoEmbed.playbackOwner === this) LiteVKVideoEmbed.playbackOwner = null;
+        this._playerGeneration++;
+        this.safePlayerCall('pause');
         this.destroyPlayer();
+        const iframe = this.shadowRoot?.querySelector('iframe');
+        if (iframe) iframe.src = 'about:blank';
         this._ioReady = false;
     }
 
@@ -303,46 +357,81 @@ class LiteVKVideoEmbed extends HTMLElement {
         return LiteVKVideoEmbed.sanitizeOid(this.getAttribute('oid'));
     }
 
+    set oid(value) {
+        this.setAttribute('oid', value == null ? '' : String(value));
+    }
+
     get videoId() {
         return LiteVKVideoEmbed.sanitizeVideoId(this.getAttribute('videoid'));
+    }
+
+    set videoId(value) {
+        this.setAttribute('videoid', value == null ? '' : String(value));
     }
 
     get hash() {
         return LiteVKVideoEmbed.sanitizeHash(this.getAttribute('hash'));
     }
 
+    set hash(value) {
+        this.setAttribute('hash', value == null ? '' : String(value));
+    }
+
     get videoTitle() {
         return LiteVKVideoEmbed.sanitizeText(this.getAttribute('videotitle') || 'Video');
+    }
+
+    set videoTitle(value) {
+        this.setAttribute('videotitle', value == null ? '' : String(value));
     }
 
     get videoPlay() {
         return LiteVKVideoEmbed.sanitizeText(this.getAttribute('videoplay') || 'Play', 80);
     }
 
+    set videoPlay(value) {
+        this.setAttribute('videoplay', value == null ? '' : String(value));
+    }
+
     get poster() {
         return LiteVKVideoEmbed.sanitizeImageUrl(this.getAttribute('poster') || '');
     }
 
-    /** Start time in seconds (from `videostartat` or numeric `t`). */
-    get videoStartAtSeconds() {
-        if (this.hasAttribute('videostartat')) {
-            const n = parseInt(this.getAttribute('videostartat') || '', 10);
-            if (!Number.isFinite(n) || n < 0) return 0;
-            return Math.min(n, 86400 * 24);
-        }
-        const t = (this.getAttribute('t') || '').trim();
-        if (t && /^\d{1,7}$/.test(t)) {
-            return Math.min(parseInt(t, 10), 86400 * 24);
-        }
-        return 0;
+    set poster(value) {
+        this.setAttribute('poster', value == null ? '' : String(value));
     }
 
-    /** VK `t` query value in 00h00m00s form, or empty. */
+    /** Seek seconds. `videostartat`, else timecode `t`, else numeric `t`. */
+    get videoStartAtSeconds() {
+        return this.resolveStartTime().seconds;
+    }
+
+    /** `t` query. A sanitized timecode is kept; numbers use the short form. */
     get startTimeParam() {
+        return this.resolveStartTime().param;
+    }
+
+    resolveStartTime() {
+        const cap = 86400 * 24;
+        if (this.hasAttribute('videostartat')) {
+            const n = parseInt(this.getAttribute('videostartat') || '', 10);
+            const seconds = Number.isFinite(n) && n > 0 ? Math.min(n, cap) : 0;
+            return { seconds, param: seconds > 0 ? this.formatStartTime(seconds) : '' };
+        }
         const coded = LiteVKVideoEmbed.sanitizeTimeCode(this.getAttribute('t'));
-        if (coded) return coded;
-        const seconds = this.videoStartAtSeconds;
-        return seconds > 0 ? this.formatStartTime(seconds) : '';
+        if (coded) {
+            const raw = LiteVKVideoEmbed.timeCodeToSeconds(coded);
+            const seconds = Math.min(raw, cap);
+            if (!(seconds > 0)) return { seconds: 0, param: '' };
+            return { seconds, param: raw === seconds ? coded : this.formatStartTime(seconds) };
+        }
+        const t = (this.getAttribute('t') || '').trim();
+        if (/^\d{1,7}$/.test(t)) {
+            const n = parseInt(t, 10);
+            const seconds = Number.isFinite(n) && n > 0 ? Math.min(n, cap) : 0;
+            return { seconds, param: seconds > 0 ? this.formatStartTime(seconds) : '' };
+        }
+        return { seconds: 0, param: '' };
     }
 
     /**
@@ -361,36 +450,92 @@ class LiteVKVideoEmbed extends HTMLElement {
         return v && ['1', '2', '3', '4'].includes(v) ? v : '';
     }
 
+    set hd(value) {
+        this.setAttribute('hd', value == null ? '' : String(value));
+    }
+
+    /** Present, and not the string "0" or "false". */
+    hasFlag(name) {
+        if (!this.hasAttribute(name)) return false;
+        const v = (this.getAttribute(name) || '').trim().toLowerCase();
+        return v !== '0' && v !== 'false';
+    }
+
+    setFlag(name, value) {
+        if (value === false || value == null) {
+            this.removeAttribute(name);
+            return;
+        }
+        this.setAttribute(name, value === true ? '' : String(value));
+    }
+
     get loop() {
-        return this.hasAttribute('loop');
+        return this.hasFlag('loop');
+    }
+
+    set loop(value) {
+        this.setFlag('loop', value);
     }
 
     get mute() {
-        return this.hasAttribute('mute');
+        return this.hasFlag('mute');
+    }
+
+    set mute(value) {
+        this.setFlag('mute', value);
     }
 
     get unmute() {
-        return this.hasAttribute('unmute');
+        return this.hasFlag('unmute');
+    }
+
+    set unmute(value) {
+        this.setFlag('unmute', value);
     }
 
     get jsApi() {
-        return this.hasAttribute('jsapi');
+        return this.hasFlag('jsapi');
+    }
+
+    set jsApi(value) {
+        this.setFlag('jsapi', value);
     }
 
     get autoLoad() {
-        return this.hasAttribute('autoload');
+        return this.hasFlag('autoload');
+    }
+
+    set autoLoad(value) {
+        this.setFlag('autoload', value);
     }
 
     get autoPause() {
-        return this.hasAttribute('autopause');
+        return this.hasFlag('autopause');
+    }
+
+    set autoPause(value) {
+        this.setFlag('autopause', value);
+    }
+
+    get short() {
+        return this.hasFlag('short');
+    }
+
+    set short(value) {
+        this.setFlag('short', value);
     }
 
     get params() {
         return this.getAttribute('params') || '';
     }
 
+    set params(value) {
+        this.setAttribute('params', value == null ? '' : String(value));
+    }
+
     get cacheKey() {
-        return `lite-vkvideo-poster:${this.oid}_${this.videoId}`;
+        if (this.poster) return `lite-vkvideo-poster:attr:${this.poster}`;
+        return `lite-vkvideo-poster:${this.oid}_${this.videoId}_${this.hash}`;
     }
 
     get hasValidIds() {
@@ -403,11 +548,24 @@ class LiteVKVideoEmbed extends HTMLElement {
         if (this.shadowRoot) return;
 
         const root = this.attachShadow({ mode: 'open' });
-        const style = document.createElement('style');
-        if (window.liteVkVideoNonce) {
-            style.setAttribute('nonce', String(window.liteVkVideoNonce));
+        const sheet = LiteVKVideoEmbed.sharedStyleSheet();
+        let styled = false;
+        if (!window.liteVkVideoNonce && sheet && 'adoptedStyleSheets' in root) {
+            try {
+                root.adoptedStyleSheets = [sheet];
+                styled = true;
+            } catch {
+                styled = false;
+            }
         }
-        style.textContent = LiteVKVideoEmbed.STYLE;
+        if (!styled) {
+            const style = document.createElement('style');
+            if (window.liteVkVideoNonce) {
+                style.setAttribute('nonce', String(window.liteVkVideoNonce));
+            }
+            style.textContent = LiteVKVideoEmbed.STYLE;
+            root.append(style);
+        }
 
         const frame = document.createElement('div');
         frame.id = 'frame';
@@ -427,14 +585,24 @@ class LiteVKVideoEmbed extends HTMLElement {
         playButton.id = 'playButton';
         playButton.setAttribute('part', 'playButton');
         playButton.type = 'button';
-        playButton.innerHTML = `
-      <svg xmlns="http://www.w3.org/2000/svg" fill-rule="evenodd" clip-rule="evenodd" aria-hidden="true" width="48" height="48" viewBox="0 0 48 48" fill="var(--btn-color, #fff)">
-        <path d="m14.4 8.76 24.02 13.85a1.6 1.6 0 0 1 0 2.78L14.4 39.24a1.6 1.6 0 0 1-2.4-1.39v-27.7a1.6 1.6 0 0 1 2.4-1.39"></path>
-      </svg>
-    `;
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('fill-rule', 'evenodd');
+        svg.setAttribute('clip-rule', 'evenodd');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.setAttribute('width', '48');
+        svg.setAttribute('height', '48');
+        svg.setAttribute('viewBox', '0 0 48 48');
+        svg.setAttribute('fill', 'var(--btn-color, #fff)');
+        const iconPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        iconPath.setAttribute(
+            'd',
+            'm14.4 8.76 24.02 13.85a1.6 1.6 0 0 1 0 2.78L14.4 39.24a1.6 1.6 0 0 1-2.4-1.39v-27.7a1.6 1.6 0 0 1 2.4-1.39'
+        );
+        svg.append(iconPath);
+        playButton.append(svg);
 
         frame.append(poster, title, playButton);
-        root.append(style, frame);
+        root.append(frame);
 
         this.domRefFrame = frame;
         this.domRefPoster = poster;
@@ -453,8 +621,13 @@ class LiteVKVideoEmbed extends HTMLElement {
             this.domRefTitle.textContent = this.hasAttribute('videotitle') ? this.videoTitle : '';
             this.domRefFrame.classList.toggle('has-title', this.hasAttribute('videotitle'));
             this.applyBorder();
+            if (this.hasAttribute('short') && !this.short) {
+                this.style.setProperty('--aspect-ratio', 'var(--lite-vkvideo-aspect-ratio, 16 / 9)');
+            } else {
+                this.style.removeProperty('--aspect-ratio');
+            }
 
-            if (this.autoLoad || this.autoPause || this.hasAttribute('short')) {
+            if (this.autoLoad || this.autoPause || this.short) {
                 this.initIntersectionObserver();
             }
         } catch {
@@ -487,12 +660,39 @@ class LiteVKVideoEmbed extends HTMLElement {
             this.setupComponent();
 
             if (['oid', 'videoid', 'hash', 'poster'].includes(name)) {
-                this._posterResolvedKey = '';
-                this.scheduleResolvePoster();
+                this.invalidatePoster();
             }
 
-            if (this.domRefFrame.classList.contains('activated')) {
+            const resetIframeAttrs = [
+                'oid',
+                'videoid',
+                'hash',
+                'hd',
+                'autoplay',
+                'loop',
+                'jsapi',
+                'mute',
+                'unmute',
+                't',
+                'videostartat',
+                'short',
+                'params',
+            ];
+            const willReset = this.domRefFrame.classList.contains('activated') && resetIframeAttrs.includes(name);
+            const rebind =
+                ['short', 'autoload', 'autopause'].includes(name) ||
+                (['oid', 'videoid', 'hash'].includes(name) && !this.isIframeLoaded);
+            if (rebind && !willReset) {
+                this.disconnectObservers();
+                this._ioReady = false;
+                if (this.isConnected) this.initIntersectionObserver();
+            }
+
+            if (willReset) {
                 this.resetIframe();
+            } else if (name === 'autopause' && this.autoPause && this.isIframeLoaded) {
+                const src = this.shadowRoot?.querySelector('iframe')?.src || '';
+                if (!src.includes('js_api=')) this.resetIframe();
             }
         } catch {
             /* no-op */
@@ -500,26 +700,88 @@ class LiteVKVideoEmbed extends HTMLElement {
     }
 
     resetIframe() {
-        this.clearPlayerTimers();
+        this._playerGeneration++;
+        this.safePlayerCall('pause');
         this.destroyPlayer();
-        this.shadowRoot?.querySelector('iframe')?.remove();
+        const iframe = this.shadowRoot?.querySelector('iframe');
+        if (iframe) {
+            iframe.src = 'about:blank';
+            iframe.remove();
+        }
         this.domRefFrame?.classList.remove('activated');
         this.isIframeLoaded = false;
+        this._pausedByVisibility = false;
+        if (LiteVKVideoEmbed.playbackOwner === this) LiteVKVideoEmbed.playbackOwner = null;
+        this.disconnectObservers();
+        this._ioReady = false;
+        if (this.isConnected) this.initIntersectionObserver();
     }
 
     /* ─── poster ─── */
 
-    setPosterUrl(url, { trustedOnly = false } = {}) {
+    /**
+     * Show poster only after the image loads. Cache the URL at that moment.
+     * `epoch` drops a result that lost the race with a newer id/hash/poster.
+     */
+    setPosterUrl(url, { trustedOnly = false, signal = null, epoch = 0, cacheKey = '' } = {}) {
         const safe = LiteVKVideoEmbed.sanitizeImageUrl(url, { trustedOnly });
-        if (!safe || !this.domRefPoster) return false;
-        this.domRefPoster.hidden = false;
-        this.domRefPoster.src = safe;
-        try {
-            sessionStorage.setItem(this.cacheKey, safe);
-        } catch {
-            /* private mode / quota */
-        }
-        return true;
+        const img = this.domRefPoster;
+        if (!safe || !img) return Promise.resolve(false);
+        if (signal?.aborted || epoch !== this._posterEpoch) return Promise.resolve(false);
+
+        const storageKey = cacheKey || this.cacheKey;
+        return new Promise((resolve) => {
+            let settled = false;
+            const finish = (ok) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                img.onload = null;
+                img.onerror = null;
+                signal?.removeEventListener('abort', onAbort);
+                if (epoch !== this._posterEpoch || !this.isConnected) {
+                    resolve(false);
+                    return;
+                }
+                if (!ok) {
+                    img.removeAttribute('src');
+                    img.hidden = true;
+                    try {
+                        sessionStorage.removeItem(storageKey);
+                    } catch {
+                        /* private mode */
+                    }
+                    resolve(false);
+                    return;
+                }
+                img.hidden = false;
+                try {
+                    sessionStorage.setItem(storageKey, safe);
+                } catch {
+                    /* private mode / quota */
+                }
+                resolve(true);
+            };
+            const onAbort = () => finish(false);
+            const timer = setTimeout(() => finish(false), LiteVKVideoEmbed.POSTER_TIMEOUT_MS);
+            signal?.addEventListener('abort', onAbort, { once: true });
+            img.onload = () => finish(true);
+            img.onerror = () => finish(false);
+            img.loading = 'eager';
+            img.hidden = true;
+            if (safe.startsWith('https:')) LiteVKVideoEmbed.addPrefetch(safe);
+            img.src = safe;
+            if (img.complete && img.naturalWidth > 0) finish(true);
+        });
+    }
+
+    clearPosterImage() {
+        const img = this.domRefPoster;
+        if (!img) return;
+        img.onload = null;
+        img.onerror = null;
+        img.removeAttribute('src');
+        img.hidden = true;
     }
 
     clearPosterTimer() {
@@ -537,81 +799,208 @@ class LiteVKVideoEmbed extends HTMLElement {
         }, 0);
     }
 
+    /** Drop the in-flight poster attempt and load again for the current ids. */
+    invalidatePoster() {
+        this._posterEpoch++;
+        this._posterResolvedKey = '';
+        this._posterAbort?.abort();
+        this.clearPosterImage();
+        if (this._posterLoading) {
+            this._posterDirty = true;
+            return;
+        }
+        this._posterDirty = false;
+        if (this._posterNear) this.scheduleResolvePoster();
+    }
+
+    initPosterObserver() {
+        this._posterNearObs?.disconnect();
+        this._posterNearObs = null;
+        if (typeof IntersectionObserver !== 'function') {
+            this._posterNear = true;
+            this.scheduleResolvePoster();
+            return;
+        }
+        try {
+            const obs = new IntersectionObserver((entries) => {
+                const near = entries.some((entry) => entry.isIntersecting);
+                this._posterNear = near;
+                if (near) this.scheduleResolvePoster();
+            }, { rootMargin: '200px' });
+            obs.observe(this);
+            this._posterNearObs = obs;
+        } catch {
+            this._posterNear = true;
+            this.scheduleResolvePoster();
+        }
+    }
+
     async resolvePoster() {
-        if (!this.isConnected || this._posterLoading) return;
+        if (!this.isConnected || !this._posterNear) return;
+        if (this._posterLoading) {
+            this._posterDirty = true;
+            return;
+        }
 
         const key = this.cacheKey;
-        if (this._posterResolvedKey === key) return;
+        if (this._posterResolvedKey === key && this.domRefPoster?.getAttribute('src')) return;
 
         const generation = ++this._posterGeneration;
+        const epoch = this._posterEpoch;
         this._posterLoading = true;
+        this._posterAbort?.abort();
+        this._posterAbort = new AbortController();
+        const signal = this._posterAbort.signal;
+        const stillCurrent = () =>
+            this.isConnected &&
+            generation === this._posterGeneration &&
+            epoch === this._posterEpoch &&
+            this.cacheKey === key;
 
-        const stillCurrent = () => this.isConnected && generation === this._posterGeneration && this.cacheKey === key;
-
+        let ticket = null;
         try {
             if (this.poster) {
-                if (stillCurrent() && this.setPosterUrl(this.poster)) {
-                    this._posterResolvedKey = key;
-                }
+                const ok = await this.setPosterUrl(this.poster, { signal, epoch, cacheKey: key });
+                if (stillCurrent() && ok) this._posterResolvedKey = key;
                 return;
             }
 
+            let cached = '';
             try {
-                const cached = sessionStorage.getItem(key);
-                if (cached && stillCurrent() && this.setPosterUrl(cached, { trustedOnly: true })) {
+                cached = sessionStorage.getItem(key) || '';
+            } catch {
+                cached = '';
+            }
+            if (cached && stillCurrent()) {
+                const ok = await this.setPosterUrl(cached, {
+                    trustedOnly: true,
+                    signal,
+                    epoch,
+                    cacheKey: key,
+                });
+                if (!stillCurrent()) return;
+                if (ok) {
                     this._posterResolvedKey = key;
                     return;
                 }
-            } catch {
-                /* private mode */
             }
 
-            if (!this.hasValidIds) return;
+            if (!this.hasValidIds || !stillCurrent()) return;
 
-            const url = await this.fetchPosterFromProxy();
-            if (!stillCurrent()) return;
-
-            if (url && this.setPosterUrl(url, { trustedOnly: true })) {
-                this._posterResolvedKey = key;
+            ticket = LiteVKVideoEmbed.acquirePosterRequest(key, (sharedSignal) =>
+                LiteVKVideoEmbed.requestPoster(this.oid, this.videoId, this.hash, sharedSignal)
+            );
+            const url = await LiteVKVideoEmbed.waitWithSignal(ticket.promise, signal);
+            if (!stillCurrent() || !url) return;
+            const ok = await this.setPosterUrl(url, {
+                trustedOnly: true,
+                signal,
+                epoch,
+                cacheKey: key,
+            });
+            if (stillCurrent() && ok) this._posterResolvedKey = key;
+        } catch (err) {
+            if (err?.name !== 'AbortError') {
+                /* network / parse */
             }
-        } catch {
-            /* swallow network / parse errors */
         } finally {
+            ticket?.release();
             if (generation === this._posterGeneration) {
                 this._posterLoading = false;
+                const stale = this._posterDirty || epoch !== this._posterEpoch;
+                this._posterDirty = false;
+                if (stale && this.isConnected && this._posterNear) this.scheduleResolvePoster();
             }
         }
     }
 
-    async fetchPosterFromProxy() {
-        if (!this.hasValidIds) return '';
-        const qs = new URLSearchParams({ oid: this.oid, id: this.videoId });
-        if (this.hash) qs.set('hash', this.hash);
+    static acquirePosterRequest(key, factory) {
+        let entry = LiteVKVideoEmbed.posterInflight.get(key);
+        if (!entry) {
+            const abort = new AbortController();
+            const promise = Promise.resolve().then(() => factory(abort.signal));
+            entry = { promise, abort, waiters: 0 };
+            LiteVKVideoEmbed.posterInflight.set(key, entry);
+        }
+        entry.waiters += 1;
+        let released = false;
+        return {
+            promise: entry.promise,
+            release() {
+                if (released) return;
+                released = true;
+                entry.waiters -= 1;
+                if (entry.waiters > 0) return;
+                try {
+                    entry.abort.abort();
+                } catch {
+                    /* no-op */
+                }
+                if (LiteVKVideoEmbed.posterInflight.get(key) === entry) {
+                    LiteVKVideoEmbed.posterInflight.delete(key);
+                }
+            },
+        };
+    }
 
+    static waitWithSignal(promise, signal) {
+        if (!signal) return promise;
+        if (signal.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
+        return new Promise((resolve, reject) => {
+            const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+            signal.addEventListener('abort', onAbort, { once: true });
+            promise.then(
+                (value) => {
+                    signal.removeEventListener('abort', onAbort);
+                    resolve(value);
+                },
+                (error) => {
+                    signal.removeEventListener('abort', onAbort);
+                    reject(error);
+                }
+            );
+        });
+    }
+
+    static async requestPoster(oid, id, hash, signal) {
+        if (signal?.aborted) return '';
+        const qs = new URLSearchParams({ oid, id });
+        if (hash) qs.set('hash', hash);
+        const timeout = new AbortController();
+        const timer = setTimeout(() => timeout.abort(), LiteVKVideoEmbed.POSTER_FETCH_TIMEOUT_MS);
+        const onParentAbort = () => timeout.abort();
+        signal?.addEventListener('abort', onParentAbort, { once: true });
         try {
             const res = await fetch(`/vk-poster?${qs}`, {
                 credentials: 'same-origin',
-                signal: this._lifecycleAbort?.signal,
+                signal: timeout.signal,
+                priority: 'low',
             });
             if (!res.ok) return '';
-            const data = LiteVKVideoEmbed.safeJsonParse(await res.text());
-            return LiteVKVideoEmbed.sanitizeImageUrl(data?.url || '', {
-                trustedOnly: true,
-            });
+            const text = await res.text();
+            if (text.length > 100000) return '';
+            const data = LiteVKVideoEmbed.safeJsonParse(text);
+            return LiteVKVideoEmbed.sanitizeImageUrl(data?.url || '', { trustedOnly: true });
         } catch {
             return '';
+        } finally {
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', onParentAbort);
         }
     }
 
     /* ─── embed ─── */
 
     formatStartTime(seconds) {
-        const total = Math.max(0, Math.min(Number(seconds) || 0, 86400 * 24));
+        const total = Math.max(0, Math.min(Math.floor(Number(seconds) || 0), 86400 * 24));
         const h = Math.floor(total / 3600);
         const m = Math.floor((total % 3600) / 60);
-        const s = Math.floor(total % 60);
-        const pad = (n) => String(n).padStart(2, '0');
-        return `${pad(h)}h${pad(m)}m${pad(s)}s`;
+        const s = total % 60;
+        let out = '';
+        if (h) out += `${h}h`;
+        if (m) out += `${m}m`;
+        if (s || !out) out += `${s}s`;
+        return out;
     }
 
     /** Merge user `params` without overriding reserved keys. */
@@ -633,7 +1022,7 @@ class LiteVKVideoEmbed extends HTMLElement {
         }
     }
 
-    buildEmbedSrc(fromObserver = false) {
+    buildEmbedSrc(fromObserver = false, yieldPlayback = false) {
         if (!this.hasValidIds) return '';
 
         const query = new URLSearchParams();
@@ -646,36 +1035,32 @@ class LiteVKVideoEmbed extends HTMLElement {
         const t = this.startTimeParam;
         if (t) query.set('t', t);
 
+        let mutedParam = '';
+        if (this.mute) mutedParam = '1';
+        else if (this.unmute) mutedParam = '0';
+        else if (this.short) mutedParam = '1';
+        if (mutedParam) query.set('muted', mutedParam);
+
         let autoplay;
-        if (this.autoplayPref === true) autoplay = 1;
-        else if (this.autoplayPref === false) autoplay = 0;
+        if (yieldPlayback || this.autoplayPref === false) autoplay = 0;
+        else if (fromObserver && mutedParam !== '1') autoplay = 0;
+        else if (this.autoplayPref === true || this.short) autoplay = 1;
         else autoplay = fromObserver ? 0 : 1;
-        if (this.hasAttribute('short') && this.autoplayPref !== false) {
-            autoplay = 1;
-        }
         query.set('autoplay', String(autoplay));
 
-        if (this.loop || this.hasAttribute('short')) {
+        if (this.loop || this.short) {
             query.set('loop', '1');
         }
 
-        if (this.mute) {
-            query.set('muted', '1');
-        } else if (this.unmute) {
-            query.set('muted', '0');
-        }
-
-        const needJsApi =
-            this.jsApi || this.autoPause || this.mute || this.unmute || this.videoStartAtSeconds > 0 || Boolean(t);
-        if (needJsApi) query.set('js_api', '1');
+        if (this.jsApi || this.autoPause) query.set('js_api', '1');
 
         this.applySafeParams(query);
 
         return `https://vk.ru/video_ext.php?${query.toString()}`;
     }
 
-    createIframe(fromObserver = false) {
-        const src = this.buildEmbedSrc(fromObserver);
+    createIframe(fromObserver = false, yieldPlayback = false) {
+        const src = this.buildEmbedSrc(fromObserver, yieldPlayback);
         if (!src) return null;
 
         const iframe = document.createElement('iframe');
@@ -685,7 +1070,7 @@ class LiteVKVideoEmbed extends HTMLElement {
         iframe.title = this.videoTitle;
         iframe.referrerPolicy = 'strict-origin-when-cross-origin';
         iframe.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
-        iframe.loading = 'lazy';
+        iframe.loading = 'eager';
         // Assign src last so attributes apply first
         iframe.src = src;
         return iframe;
@@ -695,19 +1080,39 @@ class LiteVKVideoEmbed extends HTMLElement {
         if (this.isIframeLoaded || !this.isConnected || !this.domRefFrame) return;
         if (!this.hasValidIds) return;
 
+        const owner = LiteVKVideoEmbed.playbackOwner;
+        const yieldPlayback = Boolean(
+            fromObserver && owner && owner !== this && owner.isConnected
+        );
+
         try {
-            const iframe = this.createIframe(fromObserver);
+            const iframe = this.createIframe(fromObserver, yieldPlayback);
             if (!iframe) return;
 
             this.domRefFrame.append(iframe);
             this.domRefFrame.classList.add('activated');
             this.isIframeLoaded = true;
 
+            let autoplay = '0';
+            try {
+                autoplay = new URL(iframe.src).searchParams.get('autoplay') || '0';
+            } catch {
+                autoplay = '0';
+            }
+            if (autoplay === '1') {
+                LiteVKVideoEmbed.playbackOwner = this;
+                for (const other of LiteVKVideoEmbed.live) {
+                    if (other !== this) other.safePlayerCall('pause');
+                }
+            }
+
             const startAt = this.videoStartAtSeconds;
-            if (this.autoPause || this.jsApi || this.mute || this.unmute || startAt > 0) {
+            if (this.autoPause || this.jsApi) {
+                const generation = this._playerGeneration;
                 void this.initVkPlayer().then(() => {
-                    if (!this.isConnected || !this.isIframeLoaded) return;
-                    if (startAt > 0) this.applyStartTime(startAt);
+                    if (!this.isConnected || !this.isIframeLoaded || generation !== this._playerGeneration) return;
+                    if (this._pausedByVisibility) this.safePlayerCall('pause');
+                    else if (startAt > 0) this.applyStartTime(startAt);
                     if (this.mute) this.applyMute();
                     else if (this.unmute) this.applyUnmute();
                 });
@@ -744,6 +1149,7 @@ class LiteVKVideoEmbed extends HTMLElement {
     }
 
     initIntersectionObserver() {
+        if (!this.autoLoad && !this.autoPause && !this.short) return;
         if (this._ioReady || typeof IntersectionObserver !== 'function') return;
         this._ioReady = true;
 
@@ -753,7 +1159,7 @@ class LiteVKVideoEmbed extends HTMLElement {
                     if (entry.isIntersecting && !this.isIframeLoaded) {
                         LiteVKVideoEmbed.warmConnections();
                         this.addIframe(true);
-                        obs.unobserve(this);
+                        if (this.isIframeLoaded) obs.unobserve(this);
                     }
                 }
             });
@@ -764,12 +1170,21 @@ class LiteVKVideoEmbed extends HTMLElement {
                 const pauseObs = new IntersectionObserver(
                     (entries) => {
                         for (const entry of entries) {
-                            if (entry.intersectionRatio !== 1) {
+                            const ratio = entry.intersectionRatio || 0;
+                            const visible = entry.isIntersecting && ratio >= LiteVKVideoEmbed.AUTOPAUSE_RATIO;
+                            if (!visible) {
+                                this._pausedByVisibility = true;
                                 this.safePlayerCall('pause');
+                                continue;
                             }
+                            if (!this._pausedByVisibility) continue;
+                            this._pausedByVisibility = false;
+                            const owner = LiteVKVideoEmbed.playbackOwner;
+                            if (owner && owner !== this && owner.isConnected) continue;
+                            this.safePlayerCall('play');
                         }
                     },
-                    { threshold: 1 }
+                    { threshold: [0, LiteVKVideoEmbed.AUTOPAUSE_RATIO, 1] }
                 );
                 pauseObs.observe(this);
                 this._observers.push(pauseObs);
@@ -788,26 +1203,6 @@ class LiteVKVideoEmbed extends HTMLElement {
         this.vkPlayer = null;
     }
 
-    clearPlayerTimers() {
-        for (const id of this._playerTimers) {
-            clearTimeout(id);
-        }
-        this._playerTimers.clear();
-    }
-
-    schedulePlayerAction(fn, delay = 400) {
-        const id = setTimeout(() => {
-            this._playerTimers.delete(id);
-            if (!this.isConnected || !this.vkPlayer) return;
-            try {
-                fn();
-            } catch {
-                /* VK player may throw if iframe gone */
-            }
-        }, delay);
-        this._playerTimers.add(id);
-    }
-
     safePlayerCall(method, ...args) {
         const player = this.vkPlayer;
         if (!player || typeof player[method] !== 'function') return;
@@ -821,61 +1216,78 @@ class LiteVKVideoEmbed extends HTMLElement {
     async initVkPlayer() {
         const iframe = this.shadowRoot?.querySelector('iframe');
         if (!iframe || !this.isConnected) return;
+        const generation = this._playerGeneration;
 
         try {
             await LiteVKVideoEmbed.loadVideoPlayerScript();
-            if (!this.isConnected || !window.VK?.VideoPlayer) return;
+            if (
+                generation !== this._playerGeneration ||
+                !this.isConnected ||
+                iframe.isConnected === false ||
+                !window.VK?.VideoPlayer
+            ) {
+                return;
+            }
             this.vkPlayer = window.VK.VideoPlayer(iframe);
         } catch {
-            this.vkPlayer = null;
+            if (generation === this._playerGeneration) this.vkPlayer = null;
         }
     }
 
     applyStartTime(startAt) {
         const player = this.vkPlayer;
-        if (!player || typeof player.seek !== 'function') return;
+        if (!player || typeof player.seek !== 'function' || !(startAt > 0)) return;
 
-        const seekClamped = () => {
+        let done = false;
+        const seekOnce = () => {
+            if (done) return;
             try {
+                const current = Number(player.getCurrentTime?.());
+                if (Number.isFinite(current) && Math.abs(current - startAt) <= 1.25) {
+                    done = true;
+                    return;
+                }
                 const duration = Number(player.getDuration?.()) || 0;
                 let target = startAt;
                 if (duration > 0 && startAt >= duration) {
                     target = Math.max(0, duration - 1);
                 }
                 player.seek(target);
+                done = true;
             } catch {
                 /* no-op */
             }
         };
 
-        try {
-            player.on?.('inited', seekClamped);
-        } catch {
-            /* no-op */
+        for (const eventName of ['inited', 'started', 'timeupdate']) {
+            try {
+                player.on?.(eventName, seekOnce);
+            } catch {
+                /* no-op */
+            }
         }
-        this.schedulePlayerAction(seekClamped);
     }
 
     applyMute() {
         if (typeof this.vkPlayer?.mute !== 'function') return;
         const mute = () => this.safePlayerCall('mute');
+        mute();
         try {
             this.vkPlayer.on?.('inited', mute);
         } catch {
             /* no-op */
         }
-        this.schedulePlayerAction(mute);
     }
 
     applyUnmute() {
         if (typeof this.vkPlayer?.unmute !== 'function') return;
         const unmute = () => this.safePlayerCall('unmute');
+        unmute();
         try {
             this.vkPlayer.on?.('inited', unmute);
         } catch {
             /* no-op */
         }
-        this.schedulePlayerAction(unmute);
     }
 
     static loadVideoPlayerScript() {
@@ -885,29 +1297,58 @@ class LiteVKVideoEmbed extends HTMLElement {
         }
 
         LiteVKVideoEmbed.videoPlayerScriptPromise = new Promise((resolve, reject) => {
+            let settled = false;
+            const finish = (error) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (error) {
+                    LiteVKVideoEmbed.videoPlayerScriptPromise = null;
+                    reject(error);
+                    return;
+                }
+                resolve();
+            };
+            const timer = setTimeout(() => {
+                finish(new Error('VK VideoPlayer script timed out'));
+            }, LiteVKVideoEmbed.SCRIPT_TIMEOUT_MS);
             try {
                 const script = document.createElement('script');
                 script.src = 'https://vk.ru/js/api/videoplayer.js';
                 script.async = true;
                 script.referrerPolicy = 'no-referrer';
-                script.onload = () => resolve();
-                script.onerror = () => {
-                    LiteVKVideoEmbed.videoPlayerScriptPromise = null;
-                    reject(new Error('Failed to load VK VideoPlayer script'));
-                };
+                if (window.liteVkVideoNonce) {
+                    script.setAttribute('nonce', String(window.liteVkVideoNonce));
+                }
+                script.onload = () => finish();
+                script.onerror = () => finish(new Error('Failed to load VK VideoPlayer script'));
                 document.head.append(script);
             } catch (err) {
-                LiteVKVideoEmbed.videoPlayerScriptPromise = null;
-                reject(err);
+                finish(err);
             }
         });
         return LiteVKVideoEmbed.videoPlayerScriptPromise;
     }
 
+    static sharedStyleSheet() {
+        if (LiteVKVideoEmbed._sheet) return LiteVKVideoEmbed._sheet;
+        if (typeof CSSStyleSheet !== 'function') return null;
+        try {
+            const sheet = new CSSStyleSheet();
+            sheet.replaceSync(LiteVKVideoEmbed.STYLE);
+            LiteVKVideoEmbed._sheet = sheet;
+            return sheet;
+        } catch {
+            return null;
+        }
+    }
+
     static addPrefetch(url) {
         try {
-            const parsed = new URL(url);
+            const parsed = new URL(url, window.location.href);
             if (parsed.protocol !== 'https:') return;
+            if (LiteVKVideoEmbed.warmedOrigins.has(parsed.origin)) return;
+            LiteVKVideoEmbed.warmedOrigins.add(parsed.origin);
             const link = document.createElement('link');
             link.rel = 'preconnect';
             link.href = parsed.origin;
@@ -923,10 +1364,6 @@ class LiteVKVideoEmbed extends HTMLElement {
             return;
         }
         LiteVKVideoEmbed.addPrefetch('https://vk.ru');
-        LiteVKVideoEmbed.addPrefetch('https://vk.com');
-        LiteVKVideoEmbed.addPrefetch('https://vkvideo.ru');
-        LiteVKVideoEmbed.addPrefetch('https://iv.okcdn.ru');
-        LiteVKVideoEmbed.addPrefetch('https://i.mycdn.me');
         LiteVKVideoEmbed.isPreconnected = true;
         window.liteVkVideoIsPreconnected = true;
     }

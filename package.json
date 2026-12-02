@@ -1,6 +1,6 @@
 {
   "name": "@siverus21/lite-vkvideo",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Lightweight Shadow DOM facade for VK Video embeds",
   "author": "youpi021 <grisha2182@gmail.com>",
   "license": "SEE LICENSE IN LICENSE",
@@ -9,10 +9,12 @@
   "module": "lite-vkvideo.js",
   "exports": {
     ".": "./lite-vkvideo.js",
+    "./min": "./lite-vkvideo.min.js",
     "./vk-poster": "./vk-poster.mjs"
   },
   "files": [
     "lite-vkvideo.js",
+    "lite-vkvideo.min.js",
     "vk-poster.mjs",
     "README.md",
     "LICENSE"
@@ -20,7 +22,9 @@
   "scripts": {
     "start": "node vk-poster.mjs --demo",
     "poster": "node vk-poster.mjs",
-    "prepublishOnly": "node --check lite-vkvideo.js && node --check vk-poster.mjs"
+    "minify": "terser lite-vkvideo.js --module --compress --mangle --output lite-vkvideo.min.js",
+    "prepublishOnly": "npm run minify && node --check lite-vkvideo.js && node --check lite-vkvideo.min.js && node --check vk-poster.mjs",
+    "test": "node --test test/component.test.mjs"
   },
   "repository": {
     "type": "git",
@@ -41,5 +45,9 @@
     "video",
     "embed",
     "lite"
-  ]
+  ],
+  "devDependencies": {
+    "jsdom": "^29.1.1",
+    "terser": "^5.44.1"
+  }
 }
